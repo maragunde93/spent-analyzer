@@ -211,6 +211,22 @@ def _ensure_sqlite_mercadopago_schema(connection) -> None:
     integration_columns = {row[1] for row in connection.execute(text("PRAGMA table_info(mercadopago_integrations)"))}
     if "fund_role" not in integration_columns:
         connection.execute(text("ALTER TABLE mercadopago_integrations ADD COLUMN fund_role VARCHAR(24) NOT NULL DEFAULT 'personal'"))
+    connection.execute(text("""
+        CREATE TABLE IF NOT EXISTS mercadopago_fund_periods (
+            id INTEGER PRIMARY KEY,
+            integration_id INTEGER NOT NULL REFERENCES mercadopago_integrations(id),
+            start_date DATE NOT NULL,
+            end_date DATE,
+            CONSTRAINT uq_mp_fund_period_start UNIQUE (integration_id, start_date)
+        )
+    """))
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_mercadopago_fund_periods_integration_id ON mercadopago_fund_periods(integration_id)"))
+    connection.execute(text("""
+        INSERT INTO mercadopago_fund_periods (integration_id, start_date)
+        SELECT i.id, '1900-01-01' FROM mercadopago_integrations i
+        WHERE fund_role = 'fondo_comun'
+          AND NOT EXISTS (SELECT 1 FROM mercadopago_fund_periods p WHERE p.integration_id = i.id)
+    """))
     for column, definition in {
         "last_sync_started_at": "DATETIME",
         "last_sync_completed_at": "DATETIME",
@@ -250,6 +266,22 @@ def _ensure_sqlite_mercadopago_schema(connection) -> None:
 
 def _ensure_postgres_mercadopago_runtime_schema(connection) -> None:
     connection.execute(text("ALTER TABLE mercadopago_integrations ADD COLUMN IF NOT EXISTS fund_role VARCHAR(24) NOT NULL DEFAULT 'personal'"))
+    connection.execute(text("""
+        CREATE TABLE IF NOT EXISTS mercadopago_fund_periods (
+            id SERIAL PRIMARY KEY,
+            integration_id INTEGER NOT NULL REFERENCES mercadopago_integrations(id),
+            start_date DATE NOT NULL,
+            end_date DATE,
+            CONSTRAINT uq_mp_fund_period_start UNIQUE (integration_id, start_date)
+        )
+    """))
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_mercadopago_fund_periods_integration_id ON mercadopago_fund_periods(integration_id)"))
+    connection.execute(text("""
+        INSERT INTO mercadopago_fund_periods (integration_id, start_date)
+        SELECT i.id, DATE '1900-01-01' FROM mercadopago_integrations i
+        WHERE fund_role = 'fondo_comun'
+          AND NOT EXISTS (SELECT 1 FROM mercadopago_fund_periods p WHERE p.integration_id = i.id)
+    """))
     for column, definition in {
         "last_sync_started_at": "TIMESTAMP",
         "last_sync_completed_at": "TIMESTAMP",

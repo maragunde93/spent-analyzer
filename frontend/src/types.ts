@@ -120,6 +120,9 @@ export type FundSummary = {
     extra_quota: string;
     direct_paid: string;
     contributed: string;
+    fund_deposits: string;
+    reimbursements_sent: string;
+    reimbursements_received: string;
     personal_outflow: string;
     personal_repaid: string;
     personal_to_repay: string;

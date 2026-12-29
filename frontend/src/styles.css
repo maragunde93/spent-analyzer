@@ -1712,11 +1712,11 @@ button.person-action-control:disabled {
   box-shadow: 0 12px 30px rgba(0, 0, 0, .35);
   color: #dbeafe;
   content: attr(data-help);
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 500;
   left: 50%;
-  line-height: 1.4;
-  max-width: min(300px, 70vw);
+  line-height: 1.5;
+  max-width: min(360px, 80vw);
   opacity: 0;
   padding: 9px 11px;
   pointer-events: none;
@@ -1775,6 +1775,7 @@ button.person-action-control:disabled {
 .fund-mp-account { align-items: center; background: #0a1220; border: 1px solid #2a3b52; border-radius: 8px; display: flex; gap: 12px; min-height: 62px; padding: 12px; }
 .fund-mp-account input { accent-color: #38bdf8; height: 18px; width: 18px; }
 .fund-mp-account span { display: grid; gap: 4px; }
+.settings-fund-accounts { grid-column: 1 / -1; }
 .fund-mp-explainer { margin: 12px 0 22px; }
 .fund-mp-subheading { align-items: center; border-top: 1px solid #1e293b; display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; margin-top: 22px; padding-top: 18px; }
 .fund-mp-subheading > div { align-items: center; display: flex; gap: 8px; }

@@ -31,6 +31,7 @@ from app.models import (
     MercadoPagoIntegration,
     User,
 )
+from app.services.mp_fund_role import fund_periods, is_fund_account
 from app.services.statement_period import expense_reporting_period
 
 CENT = Decimal("0.01")
@@ -121,16 +122,7 @@ def expense_period(expense: Expense, batch: ImportBatch | None) -> tuple[str, bo
 
 
 def ensure_mp_assignments(db: Session, home_group_id: int) -> list[FundMpAssignment]:
-    common_integration_ids = list(
-        db.scalars(
-            select(MercadoPagoIntegration.id).where(
-                MercadoPagoIntegration.home_group_id == home_group_id,
-                MercadoPagoIntegration.fund_role == "fondo_comun",
-            )
-        )
-    )
-    if not common_integration_ids:
-        return []
+    periods = fund_periods(db, home_group_id)
     rows = list(
         db.execute(
             select(Earning, ImportLine, ImportBatch, MercadoPagoIntegration)
@@ -144,16 +136,19 @@ def ensure_mp_assignments(db: Session, home_group_id: int) -> list[FundMpAssignm
             .where(
                 Earning.home_group_id == home_group_id,
                 ImportBatch.source_type == "mercadopago_account_money",
-                MercadoPagoIntegration.fund_role == "fondo_comun",
             )
         )
     )
+    rows = [row for row in rows if is_fund_account(row[3], row[0].date, periods)]
+    if not rows:
+        return []
+    eligible_earning_ids = {earning.id for earning, _line, _batch, _integration in rows}
     existing = {
         item.earning_id: item
         for item in db.scalars(
             select(FundMpAssignment).where(
                 FundMpAssignment.home_group_id == home_group_id,
-                FundMpAssignment.integration_id.in_(common_integration_ids),
+                FundMpAssignment.earning_id.in_(eligible_earning_ids),
             )
         )
     }
@@ -209,6 +204,7 @@ def _verified_balance(
     expenses: list[Expense],
     contexts: dict[int, tuple[ImportLine | None, ImportBatch | None, MercadoPagoIntegration | None]],
     assignments: list[FundMpAssignment],
+    periods,
 ) -> Decimal:
     opening = db.scalar(select(FundOpeningBalance).where(FundOpeningBalance.home_group_id == home_group_id))
     if opening is None or period_for_date(opening.start_date) > through_period:
@@ -240,7 +236,7 @@ def _verified_balance(
         if expense.date < start_date or expense.date >= end or expense.source != ExpenseSource.mercadopago:
             continue
         integration = contexts[expense.id][2]
-        if integration and integration.fund_role == "fondo_comun":
+        if is_fund_account(integration, expense.date, periods):
             balance -= Decimal(expense.amount_ars)
     return money(balance)
 
@@ -252,6 +248,7 @@ def calculate_fund_summary(db: Session, home_group_id: int, period: str, *, pers
     config, shares = effective_config(db, home_group_id, period)
     assignments = ensure_mp_assignments(db, home_group_id)
     expenses, contexts = _all_expenses(db, home_group_id)
+    periods = fund_periods(db, home_group_id)
     closure = db.scalar(select(FundMonthClosure).where(FundMonthClosure.home_group_id == home_group_id, FundMonthClosure.period == period))
 
     if config is None:
@@ -278,7 +275,7 @@ def calculate_fund_summary(db: Session, home_group_id: int, period: str, *, pers
         assigned_period, fallback = expense_period(expense, batch)
         if assigned_period != period:
             continue
-        is_common_mp = bool(expense.source == ExpenseSource.mercadopago and integration and integration.fund_role == "fondo_comun")
+        is_common_mp = expense.source == ExpenseSource.mercadopago and is_fund_account(integration, expense.date, periods)
         if is_common_mp and not expense.is_shared and Decimal(expense.amount_ars) > 0:
             personal_mp_expenses.append(expense)
             continue
@@ -312,6 +309,8 @@ def calculate_fund_summary(db: Session, home_group_id: int, period: str, *, pers
     )
     contribution_by_user: dict[int, Decimal] = defaultdict(Decimal)
     fund_deposits_by_user: dict[int, Decimal] = defaultdict(Decimal)
+    reimbursements_sent: dict[int, Decimal] = defaultdict(Decimal)
+    reimbursements_received: dict[int, Decimal] = defaultdict(Decimal)
     fund_inflows = Decimal("0")
     fund_outflows = Decimal("0")
     for item in manual_rows:
@@ -323,8 +322,11 @@ def calculate_fund_summary(db: Session, home_group_id: int, period: str, *, pers
         elif item.from_user_id is not None and item.to_user_id is not None:
             contribution_by_user[item.from_user_id] += amount
             contribution_by_user[item.to_user_id] -= amount
+            reimbursements_sent[item.from_user_id] += amount
+            reimbursements_received[item.to_user_id] += amount
         elif item.from_user_id is None and item.to_user_id is not None:
             contribution_by_user[item.to_user_id] -= amount
+            reimbursements_received[item.to_user_id] += amount
             fund_outflows += amount
         movements.append(_manual_movement_read(item, names))
 
@@ -388,6 +390,9 @@ def calculate_fund_summary(db: Session, home_group_id: int, period: str, *, pers
             "extra_quota": str(money(quota - base_quotas[member.id])),
             "direct_paid": str(direct),
             "contributed": str(contributed),
+            "fund_deposits": str(money(fund_deposits_by_user[member.id])),
+            "reimbursements_sent": str(money(reimbursements_sent[member.id])),
+            "reimbursements_received": str(money(reimbursements_received[member.id])),
             "personal_outflow": str(money(personal_outflow_by_user[member.id])),
             "personal_repaid": str(personal_repaid_by_user.get(member.id, Decimal("0.00"))),
             "personal_to_repay": str(personal_to_repay_by_user.get(member.id, Decimal("0.00"))),
@@ -422,8 +427,8 @@ def calculate_fund_summary(db: Session, home_group_id: int, period: str, *, pers
         Decimal("0.00") if shared_total > configured
         else money(agreed_opening + fund_inflows + proposed_fund - fund_paid - personal_outflow_total - fund_outflows)
     )
-    verified = _verified_balance(db, home_group_id, period, expenses, contexts, assignments)
-    input_hash = calculation_hash(db, config, shares, period_expenses + personal_mp_expenses, assignments, manual_rows, period, contexts)
+    verified = _verified_balance(db, home_group_id, period, expenses, contexts, assignments, periods)
+    input_hash = calculation_hash(db, config, shares, period_expenses + personal_mp_expenses, assignments, manual_rows, period, contexts, periods)
     status = closure.status if closure else "abierto"
     if closure and closure.status in ("cerrado", "pendiente_aprobacion") and closure.input_hash != input_hash:
         status = "desactualizado"
@@ -505,7 +510,7 @@ def calculate_fund_summary(db: Session, home_group_id: int, period: str, *, pers
     return result
 
 
-def calculation_hash(db, config, shares, expenses, assignments, movements, period, contexts) -> str:
+def calculation_hash(db, config, shares, expenses, assignments, movements, period, contexts, periods) -> str:
     assignment_rows = []
     earning_by_id = {}
     assignment_ids = [item.earning_id for item in assignments]
@@ -518,7 +523,7 @@ def calculation_hash(db, config, shares, expenses, assignments, movements, perio
         "shares": [[item.user_id, str(item.percentage)] for item in shares],
         "expenses": [[item.id, str(item.amount_ars), item.paid_by_user_id, item.is_shared,
                       contexts[item.id][1].statement_period if contexts[item.id][1] else None,
-                      contexts[item.id][2].fund_role if contexts[item.id][2] else None] for item in expenses],
+                      ("fondo_comun" if is_fund_account(contexts[item.id][2], item.date, periods) else "personal") if contexts[item.id][2] else None] for item in expenses],
         "assignments": assignment_rows or [[item.earning_id, item.contributor_user_id, item.classification, item.stable_origin_id] for item in assignments if earning_by_id.get(item.earning_id) and period_for_date(earning_by_id[item.earning_id].date) == period],
         "movements": [[item.id, item.date.isoformat(), item.from_user_id, item.to_user_id, str(item.amount), item.note] for item in movements],
     }
@@ -617,12 +622,13 @@ def _mp_personal_outflow_rows(expenses, contexts, names) -> list[dict]:
 def mp_activity(db: Session, home_group_id: int) -> dict:
     assignments = ensure_mp_assignments(db, home_group_id)
     expenses, contexts = _all_expenses(db, home_group_id)
+    periods = fund_periods(db, home_group_id)
     names = {user.id: user.display_name for _, user in household_members(db, home_group_id)}
     personal_outflows = [
         expense for expense in expenses
         if expense.source == ExpenseSource.mercadopago and not expense.is_shared
         and Decimal(expense.amount_ars) > 0
-        and contexts[expense.id][2] and contexts[expense.id][2].fund_role == "fondo_comun"
+        and is_fund_account(contexts[expense.id][2], expense.date, periods)
     ]
     return {
         "incomes": _mp_contribution_rows(db, home_group_id, assignments, None),

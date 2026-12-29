@@ -62,6 +62,7 @@ class MercadoPagoTokenUpdate(BaseModel):
 
 class MercadoPagoFundRoleUpdate(BaseModel):
     fund_role: str
+    effective_period: str
 
 
 class FundShareInput(BaseModel):

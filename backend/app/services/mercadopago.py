@@ -20,6 +20,7 @@ from app.services.accounting import amount_to_ars
 from app.services.audit import log_action
 from app.services.categorizer import suggest_category, suggest_shared
 from app.services.merchant_learning import find_learned_suggestion, find_mercadopago_rule, learn_from_expense
+from app.services.mp_fund_role import fund_periods, is_fund_account
 from app.services.recurring import should_suggest_recurring, sync_recurring_rule
 
 
@@ -746,6 +747,7 @@ def import_movements(
     db.add(batch)
     db.flush()
 
+    common_periods = fund_periods(db, integration.home_group_id)
     imported = 0
     ignored = 0
     duplicates = 0
@@ -774,7 +776,7 @@ def import_movements(
             category_id, subcategory_id, recurring = rule.category_id, rule.subcategory_id, rule.is_recurring
         if rule and rule.has_shared_override:
             shared = rule.is_shared
-        elif integration.fund_role == "fondo_comun" and movement.kind in (ImportLineKind.purchase, ImportLineKind.reimbursement):
+        elif is_fund_account(integration, movement.date, common_periods) and movement.kind in (ImportLineKind.purchase, ImportLineKind.reimbursement):
             learned = find_learned_suggestion(db, integration.home_group_id, description)
             if not learned or not learned.has_shared_override:
                 shared = True

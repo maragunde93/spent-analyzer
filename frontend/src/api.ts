@@ -90,10 +90,11 @@ export const api = {
       `/households/${homeId}/mercadopago/integrations/${userId}`,
       { method: "DELETE" }
     ),
-  updateMercadoPagoFundRole: (homeId: number, userId: number, fundRole: "personal" | "fondo_comun") =>
+  mercadoPagoFundAccounts: (homeId: number) => request<Array<{ user_id: number; display_name: string; connected: boolean; nickname: string | null; fund_role: "personal" | "fondo_comun" }>>(`/households/${homeId}/mercadopago/fund-accounts`),
+  updateMercadoPagoFundRole: (homeId: number, userId: number, fundRole: "personal" | "fondo_comun", effectivePeriod: string) =>
     request<MercadoPagoIntegration>(
       `/households/${homeId}/mercadopago/integrations/${userId}/fund-role`,
-      { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fund_role: fundRole }) }
+      { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ fund_role: fundRole, effective_period: effectivePeriod }) }
     ),
   fundSummary: (homeId: number, period: string) => request<FundSummary>(`/households/${homeId}/fund/summary?period=${period}`),
   updateFundConfig: (homeId: number, period: string, payload: { monthly_amount: string; shares: Array<{ user_id: number; percentage: string }> }) =>

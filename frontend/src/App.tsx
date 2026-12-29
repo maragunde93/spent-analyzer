@@ -789,7 +789,7 @@ export function App() {
         {section === "fund" && <HouseholdFund users={people} currentUser={authenticatedUser} homeId={homeId} />}
         {section === "history" && <HistoryPanel users={people} homeId={homeId} />}
         {section === "receipts" && <ReceiptsLab categories={cats} expenses={expenses.data ?? []} homeId={homeId} />}
-        {section === "settings" && <SettingsPanel categories={cats} users={people} homeId={homeId} />}
+        {section === "settings" && <SettingsPanel categories={cats} users={people} currentUser={currentUser.data!} homeId={homeId} />}
         {section === "profile" && <UserProfile currentUser={authenticatedUser} users={people} homeId={homeId} homeName={households.data?.[0]?.name ?? "Casa Adrogue"} />}
       </main>
     </div>
@@ -3383,7 +3383,7 @@ function EconomicInput({ value, onChange, ariaLabel, placeholder, className = ""
 }
 
 function HelpHint({ text }: { text: string }) {
-  return <span className="help-hint" tabIndex={0} aria-label={text} data-help={text} title={text}><CircleHelp size={16} /></span>;
+  return <span className="help-hint" tabIndex={0} role="note" aria-label={text} data-help={text}><CircleHelp size={17} /></span>;
 }
 
 function HouseholdFund({ users, currentUser, homeId }: { users: User[]; currentUser: User; homeId: number }) {
@@ -3488,9 +3488,8 @@ function HouseholdFund({ users, currentUser, homeId }: { users: User[]; currentU
       refresh();
     }
   });
-  const roleMutation = useMutation({ mutationFn: (role: "personal" | "fondo_comun") => api.updateMercadoPagoFundRole(homeId, currentUser.id, role), onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["mercadopago", homeId] }); refresh(); } });
   const shareTotal = users.reduce((sum, item) => sum + Number(shares[item.id] ?? 0), 0);
-  const mutationError = saveConfig.error || saveOpening.error || activate.error || closeOrApprove.error || reopen.error || createMovement.error || classifyMp.error || markMpShared.error || roleMutation.error;
+  const mutationError = saveConfig.error || saveOpening.error || activate.error || closeOrApprove.error || reopen.error || createMovement.error || classifyMp.error || markMpShared.error;
 
   if (fund.isLoading) return <section className="panel"><p className="muted">Calculando el fondo común…</p></section>;
   if (fund.isError || !data) return <section className="panel"><p className="form-error">{fund.error?.message ?? "No se pudo cargar el fondo común."}</p></section>;
@@ -3553,13 +3552,13 @@ function HouseholdFund({ users, currentUser, homeId }: { users: User[]; currentU
         <FundMetric label={Number(totals.surplus_or_excess) >= 0 ? "Sobrante" : "Exceso"} value={Math.abs(Number(totals.surplus_or_excess))} danger={Number(totals.surplus_or_excess) < 0} help="Diferencia entre el fondo mensual y los gastos compartidos. Un exceso aumenta la base a financiar." />
         <FundMetric label="Saldo acordado" value={totals.agreed_balance} help="Saldo que debería quedar después de cumplir el cierre acordado, aunque las transferencias aún no estén verificadas." />
         <FundMetric label="Saldo verificado" value={totals.verified_balance} help="Saldo respaldado por el inicial y por movimientos registrados o importados. Aceptar un cierre registra contablemente las transferencias del plan para quien acepta; no verifica una operación bancaria." />
-        <FundMetric label="Diferencia" value={totals.difference} danger={Math.abs(Number(totals.difference)) > .01} help="Diferencia entre el saldo real verificado y el saldo acordado. Indica movimientos pendientes de conciliar." />
+        <FundMetric label={Number(totals.difference) < -.01 ? "Faltante real" : Number(totals.difference) > .01 ? "Sobrante real" : "Diferencia"} value={Math.abs(Number(totals.difference))} danger={Math.abs(Number(totals.difference)) > .01} help="Se calcula como saldo verificado menos saldo acordado. Si el verificado es negativo, la diferencia incluye tanto ese saldo bajo cero como el importe acordado que debería quedar. Cero significa que ambos saldos coinciden." />
       </div>
 
       {Number(totals.surplus_or_excess) < 0 && <p className="fund-excess-explainer">El exceso de {money(Math.abs(Number(totals.surplus_or_excess)))} se reparte con los porcentajes actuales. El extra ya está incluido en «Debe cubrir»; «Pendiente» también descuenta lo adelantado y aportado.</p>}
       <div className="fund-positions">
         {data.positions?.map((position) => <article className="panel fund-person" key={position.user_id}>
-          <div><strong>{position.display_name}</strong><span>{economicNumber(position.percentage)}%</span><HelpHint text="La cuota base aplica el porcentaje al fondo mensual. Si hubo exceso, ese mismo porcentaje se aplica al gasto adicional. Debe cubrir suma ambos importes; Pendiente o A recibir descuenta lo ya adelantado y aportado." /></div>
+          <div><strong>{position.display_name}</strong><span>{economicNumber(position.percentage)}%</span><HelpHint text="Debe cubrir aplica el porcentaje al fondo y al exceso, si lo hay. Aportó al fondo muestra depósitos positivos; los reintegros enviados y recibidos se muestran aparte. Pendiente o A recibir combina esos movimientos con lo que ya adelantó en compras." /></div>
           <dl>
             {Number(totals.surplus_or_excess) < 0 && <>
               <div><dt>Cuota base</dt><dd>{money(position.base_quota)}</dd></div>
@@ -3567,7 +3566,10 @@ function HouseholdFund({ users, currentUser, homeId }: { users: User[]; currentU
             </>}
             <div className={Number(totals.surplus_or_excess) < 0 ? "fund-quota-total" : undefined}><dt>Debe cubrir</dt><dd>{money(position.quota)}</dd></div>
             <div><dt>Adelantó</dt><dd>{money(position.direct_paid)}</dd></div>
-            <div><dt>Aportes / reintegros</dt><dd>{money(position.contributed)}</dd></div>
+            <div><dt>Aportó al fondo</dt><dd>{money(position.fund_deposits)}</dd></div>
+            {Number(position.reimbursements_sent) > 0 && <div><dt>Reintegros enviados</dt><dd>{money(position.reimbursements_sent)}</dd></div>}
+            {Number(position.reimbursements_received) > 0 && <div><dt>Reintegros recibidos</dt><dd>{money(position.reimbursements_received)}</dd></div>}
+            {Number(position.personal_repaid) > 0 && <div><dt>Repuso compra personal</dt><dd>{money(position.personal_repaid)}</dd></div>}
             <div><dt>{Number(position.outstanding) >= 0 ? "Pendiente" : "A recibir"}</dt><dd>{money(Math.abs(Number(position.outstanding)))}</dd></div>
           </dl>
         </article>)}
@@ -3604,12 +3606,12 @@ function HouseholdFund({ users, currentUser, homeId }: { users: User[]; currentU
       </div>
 
       <div className="panel fund-mp-panel">
-        <div className="fund-section-heading"><div><span className="eyebrow">Mercado Pago</span><h2>Cuentas del fondo e ingresos</h2></div><HelpHint text="Cada titular decide si su cuenta Mercado Pago es la billetera del fondo. Sólo las cuentas activadas entran en el saldo verificado: sus compras compartidas descuentan del fondo, sus ingresos se asignan al aportante real y una compra personal queda como salida a conciliar del titular." /></div>
+        <div className="fund-section-heading"><div><span className="eyebrow">Mercado Pago</span><h2>Cuentas del fondo e ingresos</h2></div><HelpHint text="La configuración de cuentas se administra en Configuración del hogar. Los ingresos y gastos de una cuenta del fondo sólo participan desde el mes en que se la activa. Los ingresos se asignan al aportante real." /></div>
         <div className="fund-mp-accounts">
-          {users.map((member) => { const integration = data.mp_integrations.find((item) => item.user_id === member.id); const own = member.id === currentUser.id; return <label className="fund-mp-account" key={member.id}>
-            <input type="checkbox" aria-label={`Usar cuenta MP de ${member.display_name} para el fondo`} checked={own && roleMutation.isPending ? roleMutation.variables === "fondo_comun" : integration?.fund_role === "fondo_comun"} disabled={!integration || !own || roleMutation.isPending} onChange={(event) => roleMutation.mutate(event.target.checked ? "fondo_comun" : "personal")} />
-            <span><strong>{member.display_name}</strong><small>{integration ? integration.nickname || "Cuenta Mercado Pago conectada" : "Sin cuenta MP conectada"}{!own && " · sólo el titular puede cambiarla"}</small></span>
-          </label>; })}
+          {users.map((member) => { const integration = data.mp_integrations.find((item) => item.user_id === member.id); return <div className="fund-mp-account" key={member.id}>
+            <span><strong>{member.display_name}</strong><small>{integration ? integration.nickname || "Cuenta Mercado Pago conectada" : "Sin cuenta MP conectada"}</small></span>
+            <strong>{integration?.fund_role === "fondo_comun" ? "Cuenta del fondo" : "Personal"}</strong>
+          </div>; })}
         </div>
         <p className="muted fund-mp-explainer">Las compras nuevas de una cuenta MP del fondo se importan como compartidas por defecto. Las compras personales anteriores o excepcionales se pueden corregir aquí o en Consumos.</p>
         <div className="fund-mp-subheading"><div><h3>Ingresos a las cuentas del fondo</h3><HelpHint text="Se muestran ingresos de todos los meses de las cuentas MP activadas. Los ingresos nuevos quedan pendientes hasta que elijas manualmente el aportante. Las asignaciones anteriores se conservan y pueden corregirse. Excluir evita contarlo como dinero del fondo." /></div><label><input type="checkbox" checked={mpSelectedMonthOnly} onChange={(event) => setMpSelectedMonthOnly(event.target.checked)} /> Sólo {monthLabel(period)}</label></div>
@@ -3665,7 +3667,19 @@ function fundStatusLabel(status: FundSummary["status"]) {
   return { abierto: "Abierto", pendiente_aprobacion: "Pendiente de aprobación", cerrado: "Cerrado", desactualizado: "Cierre desactualizado" }[status];
 }
 
-function SettingsPanel({ categories, users, homeId }: { categories: Category[]; users: User[]; homeId: number }) {
+function SettingsPanel({ categories, users, currentUser, homeId }: { categories: Category[]; users: User[]; currentUser: User; homeId: number }) {
+  const queryClient = useQueryClient();
+  const isOwner = users.some((member) => member.id === currentUser.id && member.role === "owner");
+  const fundAccounts = useQuery({ queryKey: ["fund-accounts", homeId], queryFn: () => api.mercadoPagoFundAccounts(homeId), enabled: isOwner });
+  const fundRoleMutation = useMutation({
+    mutationFn: ({ userId, role }: { userId: number; role: "personal" | "fondo_comun" }) => api.updateMercadoPagoFundRole(homeId, userId, role, currentMonthPeriod()),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["fund-accounts", homeId] });
+      queryClient.invalidateQueries({ queryKey: ["fund", homeId] });
+      queryClient.invalidateQueries({ queryKey: ["fund-series", homeId] });
+      queryClient.invalidateQueries({ queryKey: ["fund-mp-activity", homeId] });
+    }
+  });
   const [name, setName] = useState("");
   const [color, setColor] = useState("#38bdf8");
   const [editingUserId, setEditingUserId] = useState<number | null>(null);
@@ -3678,7 +3692,6 @@ function SettingsPanel({ categories, users, homeId }: { categories: Category[]; 
   const [subcategoryName, setSubcategoryName] = useState("");
   const [editingSubcategoryId, setEditingSubcategoryId] = useState<number | null>(null);
   const [editSubcategoryName, setEditSubcategoryName] = useState("");
-  const queryClient = useQueryClient();
   const selectedSubcategoryCategory = categories.find((category) => category.id === selectedSubcategoryCategoryId) ?? categories[0];
   const updateMember = useMutation({
     mutationFn: ({ id, nextName, nextEmail }: { id: number; nextName: string; nextEmail: string }) =>
@@ -3765,6 +3778,18 @@ function SettingsPanel({ categories, users, homeId }: { categories: Category[]; 
   });
   return (
     <section className="grid two">
+      {isOwner && <div className="panel settings-fund-accounts">
+        <h2>Cuentas Mercado Pago del fondo</h2>
+        <p className="muted">Sólo el administrador puede cambiar esta configuración. El cambio se aplica desde {monthLabel(currentMonthPeriod())} y conserva los meses anteriores. Para conectar o sincronizar una cuenta, debe hacerlo su titular.</p>
+        {fundAccounts.isLoading ? <p className="muted">Cargando cuentas…</p> : fundAccounts.isError ? <p className="form-error">{fundAccounts.error.message}</p> : <div className="fund-mp-accounts">{fundAccounts.data?.map((account) => <div className="fund-mp-account" key={account.user_id}>
+          <span><strong>{account.display_name}</strong><small>{account.connected ? account.nickname || "Cuenta conectada" : "Sin cuenta conectada"}</small></span>
+          <button type="button" className="mp-sync-button" disabled={!account.connected || fundRoleMutation.isPending} onClick={() => {
+            const role = account.fund_role === "fondo_comun" ? "personal" : "fondo_comun";
+            if (window.confirm(`¿Cambiar la cuenta de ${account.display_name} a ${role === "fondo_comun" ? "cuenta del fondo" : "personal"} desde ${monthLabel(currentMonthPeriod())}? Esto afecta los ingresos y gastos del fondo desde ese mes.`)) fundRoleMutation.mutate({ userId: account.user_id, role });
+          }}>{account.fund_role === "fondo_comun" ? "Cuenta del fondo · cambiar a personal" : "Personal · incorporar al fondo"}</button>
+        </div>)}</div>}
+        {fundRoleMutation.isError && <p className="form-error">{fundRoleMutation.error.message}</p>}
+      </div>}
       <div className="panel">
         <h2>Miembros</h2>
         <div className="member-list">

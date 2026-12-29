@@ -71,6 +71,16 @@ class MercadoPagoIntegration(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class MercadoPagoFundPeriod(Base):
+    __tablename__ = "mercadopago_fund_periods"
+    __table_args__ = (UniqueConstraint("integration_id", "start_date", name="uq_mp_fund_period_start"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    integration_id: Mapped[int] = mapped_column(ForeignKey("mercadopago_integrations.id"), index=True)
+    start_date: Mapped[date] = mapped_column(Date)
+    end_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+
+
 class Category(Base):
     __tablename__ = "categories"
     __table_args__ = (UniqueConstraint("home_group_id", "name", name="uq_category_home_name"),)
