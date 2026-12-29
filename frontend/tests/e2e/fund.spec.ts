@@ -278,14 +278,17 @@ test("a shared MP wallet attributes deposits to their real contributors", async 
   expect(personalSummary.totals.verified_balance).toBe("0.00");
 
   const forbidden = await request.patch(`${apiBase}/mercadopago/integrations/1/fund-role`, {
-    headers: micaHeaders, data: { fund_role: "fondo_comun" }
+    headers: micaHeaders, data: { fund_role: "fondo_comun", effective_period: "2026-06" }
   });
   expect(forbidden.status()).toBe(403);
 
+  const activated = await request.patch(`${apiBase}/mercadopago/integrations/1/fund-role`, {
+    headers: mauroHeaders, data: { fund_role: "fondo_comun", effective_period: "2026-06" }
+  });
+  expect(activated.ok()).toBeTruthy();
   await openFund(page, "2026-06");
-  await expect(page.getByLabel("Usar cuenta MP de Mica para el fondo")).toBeDisabled();
-  await page.getByLabel("Usar cuenta MP de Mauro para el fondo").evaluate((input: HTMLInputElement) => input.click());
-  await expect(page.getByLabel("Usar cuenta MP de Mauro para el fondo")).toBeChecked();
+  await expect(page.locator(".fund-mp-account").filter({ hasText: "Mauro" })).toContainText("Cuenta del fondo");
+  await expect(page.getByLabel("Usar cuenta MP de Mauro para el fondo")).toHaveCount(0);
   await expect(page.locator(".fund-mp-row")).toHaveCount(3);
   await expect(page.locator(".fund-mp-personal-row")).toContainText("Compra personal");
   const common = await request.get(`${apiBase}/fund/summary?period=2026-06`, { headers: mauroHeaders });
@@ -297,8 +300,8 @@ test("a shared MP wallet attributes deposits to their real contributors", async 
   const mauroIncome = page.locator(".fund-mp-row").filter({ hasText: "Ingreso Mauro" });
   const micaIncome = page.locator(".fund-mp-row").filter({ hasText: "Ingreso Mica" });
   await expect(micaIncome).toContainText("Pagador: Mica");
-  await expect(micaIncome.locator("select")).toHaveValue("2");
-  await expect(micaIncome).toContainText("asignado por nombre (revisar)");
+  await expect(micaIncome.locator("select")).toHaveValue("pending");
+  await expect(micaIncome).toContainText("Pendiente de clasificación manual");
   const unknownIncome = page.locator(".fund-mp-row").filter({ hasText: "Ingreso desconocido" });
   await mauroIncome.locator("select").selectOption("1");
   await expect(mauroIncome.locator("select")).toHaveValue("1");
@@ -306,9 +309,7 @@ test("a shared MP wallet attributes deposits to their real contributors", async 
   await expect(micaIncome.locator("select")).toHaveValue("2");
   await unknownIncome.locator("select").selectOption("excluded");
   await expect(unknownIncome.locator("select")).toHaveValue("excluded");
-  await micaIncome.getByRole("button", { name: "Recordar origen" }).evaluate((button: HTMLButtonElement) => button.click());
-  await expect(page.getByRole("status")).toContainText("Origen recordado");
-  await expect(micaIncome).toContainText("asignado por origen recordado");
+  await expect(micaIncome).toContainText("Asignado manualmente");
   await expect(micaIncome.getByRole("button", { name: "Recordar origen" })).toHaveCount(0);
 
   const classified = await request.get(`${apiBase}/fund/summary?period=2026-06`, { headers: mauroHeaders });
@@ -323,10 +324,10 @@ test("a shared MP wallet attributes deposits to their real contributors", async 
   await page.reload();
   await page.getByRole("button", { name: "Fondo común" }).click();
   await page.getByLabel("Mes del fondo").fill("2026-06");
-  await expect(page.locator(".fund-mp-row").filter({ hasText: "Segundo ingreso Mica" }).locator("select")).toHaveValue("2");
+  await expect(page.locator(".fund-mp-row").filter({ hasText: "Segundo ingreso Mica" }).locator("select")).toHaveValue("pending");
   const updated = await request.get(`${apiBase}/fund/summary?period=2026-06`, { headers: mauroHeaders });
   const updatedSummary = await updated.json();
-  expect(updatedSummary.positions.find((row: { user_id: number }) => row.user_id === 2).contributed).toBe("20000.00");
+  expect(updatedSummary.positions.find((row: { user_id: number }) => row.user_id === 2).contributed).toBe("15000.00");
   expect(updatedSummary.totals.verified_balance).toBe("13000.00");
 
   const later = await request.post("http://127.0.0.1:8000/test/seed-fund-mp?phase=later-month");
@@ -342,13 +343,14 @@ test("a shared MP wallet attributes deposits to their real contributors", async 
 test("a personal MP purchase is a separate owner outflow and not a shared expense", async ({ page, request }) => {
   await seedFund(request);
   expect((await request.post("http://127.0.0.1:8000/test/seed-fund-mp")).ok()).toBeTruthy();
+  expect((await request.patch(`${apiBase}/mercadopago/integrations/1/fund-role`, {
+    headers: mauroHeaders, data: { fund_role: "fondo_comun", effective_period: "2026-06" }
+  })).ok()).toBeTruthy();
   await openFund(page, "2026-06");
-  await page.getByLabel("Usar cuenta MP de Mauro para el fondo").evaluate((input: HTMLInputElement) => input.click());
-  await expect(page.getByLabel("Usar cuenta MP de Mauro para el fondo")).toBeChecked();
-  // A confirmed manual pending classification must override the payer-name suggestion.
+  await expect(page.locator(".fund-mp-account").filter({ hasText: "Mauro" })).toContainText("Cuenta del fondo");
+  // New income stays pending even when the payer name matches a household member.
   const ownIncome = page.locator(".fund-mp-row").filter({ hasText: "Ingreso Mauro" });
-  await expect(ownIncome.locator("select")).toHaveValue("1");
-  await ownIncome.locator("select").selectOption("pending");
+  await expect(ownIncome.locator("select")).toHaveValue("pending");
   await expect(ownIncome.locator("select")).toHaveValue("pending");
   const initial = await fundSummary(request, "2026-06") as any;
   expect(initial.totals.shared_expenses).toBe("15000.00");
@@ -375,4 +377,53 @@ test("a personal MP purchase is a separate owner outflow and not a shared expens
   expect(shared.totals.personal_outflows).toBe("0.00");
   expect(shared.totals.verified_balance).toBe("13000.00");
   await expect(page.locator(".fund-config-panel")).toBeVisible();
+});
+
+test("only the household owner can change MP fund accounts from settings", async ({ page, request }) => {
+  await seedFund(request, "2026-06");
+  expect((await request.post("http://127.0.0.1:8000/test/seed-fund-mp")).ok()).toBeTruthy();
+  const before = await fundSummary(request, "2026-06") as any;
+  expect(before.mp_contributions).toHaveLength(0);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Casa" }).click();
+  const settings = page.locator(".settings-fund-accounts");
+  await expect(settings).toBeVisible();
+  await expect(settings.getByText("Mauro")).toBeVisible();
+  await expect(settings.locator(".fund-mp-account").filter({ hasText: "Mauro" }).getByRole("button", { name: /incorporar al fondo/i })).toBeVisible();
+  const denied = await request.patch(`${apiBase}/mercadopago/integrations/1/fund-role`, {
+    headers: micaHeaders, data: { fund_role: "fondo_comun", effective_period: "2026-06" }
+  });
+  expect(denied.status()).toBe(403);
+  const activated = await request.patch(`${apiBase}/mercadopago/integrations/1/fund-role`, {
+    headers: mauroHeaders, data: { fund_role: "fondo_comun", effective_period: "2026-06" }
+  });
+  expect(activated.ok()).toBeTruthy();
+  const active = await fundSummary(request, "2026-06") as any;
+  expect(active.mp_contributions).toHaveLength(3);
+  const disabled = await request.patch(`${apiBase}/mercadopago/integrations/1/fund-role`, {
+    headers: mauroHeaders, data: { fund_role: "personal", effective_period: "2026-06" }
+  });
+  expect(disabled.ok()).toBeTruthy();
+  const restored = await fundSummary(request, "2026-06") as any;
+  expect(restored.mp_contributions).toHaveLength(0);
+  expect(restored.totals.verified_balance).toBe(before.totals.verified_balance);
+  await page.getByRole("button", { name: "Fondo común" }).click();
+  await page.getByLabel("Mes del fondo").fill("2026-06");
+  await expect(page.locator(".help-hint").first()).not.toHaveAttribute("title", /.+/);
+  await expect(page.locator(".fund-mp-row")).toHaveCount(0);
+});
+
+test("a reimbursement received is shown separately from deposits", async ({ page, request }) => {
+  await seedFund(request);
+  for (const movement of [
+    { date: "2026-06-20", from_user_id: 1, to_user_id: null, amount: "100" },
+    { date: "2026-06-21", from_user_id: 2, to_user_id: 1, amount: "200" }
+  ]) {
+    expect((await request.post(`${apiBase}/fund/manual-movements`, { headers: mauroHeaders, data: movement })).ok()).toBeTruthy();
+  }
+  await openFund(page, "2026-06");
+  const mauro = page.locator(".fund-person").filter({ hasText: "Mauro" });
+  await expect(mauro.getByText("Aportó al fondo")).toBeVisible();
+  await expect(mauro.getByText("Reintegros recibidos")).toBeVisible();
+  await expect(mauro.getByText("-$ 100")).toHaveCount(0);
 });

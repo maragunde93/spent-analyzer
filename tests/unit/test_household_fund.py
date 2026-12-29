@@ -22,16 +22,20 @@ from app.models import (
     FundManualMovement,
     FundMonthShare,
     FundOpeningBalance,
+    FundMpAssignment,
+    FundMpOriginRule,
     HomeGroup,
     ImportBatch,
     ImportLine,
     Membership,
     MercadoPagoIntegration,
+    MercadoPagoFundPeriod,
     User,
 )
 from app.api.fund import approve_month, close_month, update_mp_contribution
+from app.api.mercadopago import update_fund_role
 from app.api.dashboard import dashboard
-from app.schemas import FundMpContributionUpdate
+from app.schemas import FundMpContributionUpdate, MercadoPagoFundRoleUpdate
 from app.services.fund import calculate_fund_summary
 
 
@@ -274,9 +278,95 @@ class HouseholdFundTests(unittest.TestCase):
         self.db.commit()
         refreshed = calculate_fund_summary(self.db, self.home.id, "2026-06")
         self.assertEqual(refreshed["mp_contributions"][0]["stable_origin_id"], "payer_document:dni:test")
-        self.assertTrue(refreshed["mp_contributions"][0]["can_remember_origin"])
+        self.assertFalse(refreshed["mp_contributions"][0]["can_remember_origin"])
 
-    def test_mp_payer_name_is_auto_classified_and_remembering_origin_updates_older_pending_income(self):
+    def test_accidental_mp_activation_is_reversible_without_reclassifying_old_months(self):
+        integration = MercadoPagoIntegration(home_group_id=self.home.id, user_id=self.mica.id, access_token="secret", fund_role="personal")
+        self.db.add(integration)
+        self.db.flush()
+        batch = ImportBatch(home_group_id=self.home.id, uploaded_by_user_id=self.mica.id, filename="mica.csv", source_type="mercadopago_account_money", status="committed")
+        self.db.add(batch)
+        self.db.flush()
+        for month in (9, 10):
+            line = ImportLine(import_batch_id=batch.id, home_group_id=self.home.id, date=date(2026, month, 3), description="Ingreso Mica", kind=ImportLineKind.income, currency=Currency.ARS, original_amount=Decimal("100"), status="committed", fingerprint=f"mica-{month}", raw_text="{}")
+            self.db.add(line)
+            self.db.flush()
+            self.db.add(Earning(home_group_id=self.home.id, date=line.date, description="Ingreso Mica", user_id=self.mica.id, uploaded_by_user_id=self.mica.id, currency=Currency.ARS, original_amount=Decimal("100"), amount_ars=Decimal("100"), import_line_id=line.id))
+        self.db.commit()
+        before = calculate_fund_summary(self.db, self.home.id, "2026-10")
+        with self.assertRaises(HTTPException) as forbidden:
+            update_fund_role(self.home.id, self.mica.id, MercadoPagoFundRoleUpdate(fund_role="fondo_comun", effective_period="2026-10"), self.mica, self.db)
+        self.assertEqual(forbidden.exception.status_code, 403)
+
+        update_fund_role(self.home.id, self.mica.id, MercadoPagoFundRoleUpdate(fund_role="fondo_comun", effective_period="2026-10"), self.mauro, self.db)
+        self.assertEqual(calculate_fund_summary(self.db, self.home.id, "2026-09")["mp_contributions"], [])
+        activated = calculate_fund_summary(self.db, self.home.id, "2026-10")
+        self.assertEqual(len(activated["mp_contributions"]), 1)
+        self.assertEqual(activated["totals"]["verified_balance"], "100.00")
+        update_fund_role(self.home.id, self.mica.id, MercadoPagoFundRoleUpdate(fund_role="personal", effective_period="2026-10"), self.mauro, self.db)
+        restored = calculate_fund_summary(self.db, self.home.id, "2026-10")
+        self.assertEqual(restored["mp_contributions"], [])
+        self.assertEqual(restored["totals"], before["totals"])
+        self.assertEqual(self.db.query(FundMpAssignment).count(), 1)
+
+    def test_received_reimbursement_does_not_look_like_a_negative_deposit(self):
+        self.db.add_all([
+            FundManualMovement(home_group_id=self.home.id, date=date(2026, 6, 20), from_user_id=self.mauro.id, to_user_id=None, amount=Decimal("100"), created_by_user_id=self.mauro.id),
+            FundManualMovement(home_group_id=self.home.id, date=date(2026, 6, 21), from_user_id=self.mica.id, to_user_id=self.mauro.id, amount=Decimal("200"), created_by_user_id=self.mica.id),
+        ])
+        self.db.commit()
+        position = next(item for item in calculate_fund_summary(self.db, self.home.id, "2026-06")["positions"] if item["user_id"] == self.mauro.id)
+        self.assertEqual(position["fund_deposits"], "100.00")
+        self.assertEqual(position["reimbursements_received"], "200.00")
+        self.assertEqual(position["contributed"], "-100.00")
+
+    def test_removing_common_wallet_preserves_earlier_months(self):
+        integration = MercadoPagoIntegration(home_group_id=self.home.id, user_id=self.mauro.id, access_token="secret", fund_role="fondo_comun")
+        self.db.add(integration)
+        self.db.flush()
+        batch = ImportBatch(home_group_id=self.home.id, uploaded_by_user_id=self.mauro.id, filename="mp.csv", source_type="mercadopago_account_money", status="committed")
+        self.db.add(batch)
+        self.db.flush()
+        for month in (6, 7):
+            line = ImportLine(import_batch_id=batch.id, home_group_id=self.home.id, date=date(2026, month, 5), description="Ingreso", kind=ImportLineKind.income, currency=Currency.ARS, original_amount=Decimal("100"), status="committed", fingerprint=f"income-{month}", raw_text="{}")
+            self.db.add(line)
+            self.db.flush()
+            self.db.add(Earning(home_group_id=self.home.id, date=line.date, description="Ingreso", user_id=self.mauro.id, uploaded_by_user_id=self.mauro.id, currency=Currency.ARS, original_amount=Decimal("100"), amount_ars=Decimal("100"), import_line_id=line.id))
+        self.db.commit()
+        june = calculate_fund_summary(self.db, self.home.id, "2026-06")
+        self.assertEqual(june["totals"]["verified_balance"], "100.00")
+        update_fund_role(self.home.id, self.mauro.id, MercadoPagoFundRoleUpdate(fund_role="personal", effective_period="2026-07"), self.mauro, self.db)
+        self.assertEqual(calculate_fund_summary(self.db, self.home.id, "2026-06")["totals"], june["totals"])
+        self.assertEqual(calculate_fund_summary(self.db, self.home.id, "2026-07")["mp_contributions"], [])
+
+    def test_wallet_role_cannot_change_a_closed_month(self):
+        integration = MercadoPagoIntegration(home_group_id=self.home.id, user_id=self.mica.id, access_token="secret", fund_role="personal")
+        self.db.add(integration)
+        self.db.add(FundMonthClosure(home_group_id=self.home.id, period="2026-10", status="cerrado", snapshot={}, input_hash="test", agreed_closing_balance=Decimal("0"), created_by_user_id=self.mauro.id))
+        self.db.commit()
+        with self.assertRaises(HTTPException) as blocked:
+            update_fund_role(self.home.id, self.mica.id, MercadoPagoFundRoleUpdate(fund_role="fondo_comun", effective_period="2026-10"), self.mauro, self.db)
+        self.assertEqual(blocked.exception.status_code, 409)
+        self.assertEqual(integration.fund_role, "personal")
+
+    def test_backfilled_common_wallet_does_not_invalidate_an_unchanged_closure(self):
+        integration = MercadoPagoIntegration(home_group_id=self.home.id, user_id=self.mauro.id, access_token="secret", fund_role="fondo_comun")
+        self.db.add(integration)
+        self.db.flush()
+        batch = ImportBatch(home_group_id=self.home.id, uploaded_by_user_id=self.mauro.id, filename="mp.csv", source_type="mercadopago_account_money", status="committed")
+        self.db.add(batch)
+        self.db.flush()
+        line = ImportLine(import_batch_id=batch.id, home_group_id=self.home.id, date=date(2026, 6, 5), description="Compra", kind=ImportLineKind.purchase, currency=Currency.ARS, original_amount=Decimal("100"), status="committed", fingerprint="purchase", raw_text="{}")
+        self.db.add(line)
+        self.db.flush()
+        self._expense("100", source=ExpenseSource.mercadopago, import_line_id=line.id)
+        before = calculate_fund_summary(self.db, self.home.id, "2026-06")
+        self.db.add(FundMonthClosure(home_group_id=self.home.id, period="2026-06", status="cerrado", snapshot=before, input_hash=before["input_hash"], agreed_closing_balance=Decimal(before["totals"]["agreed_balance"]), created_by_user_id=self.mauro.id))
+        self.db.add(MercadoPagoFundPeriod(integration_id=integration.id, start_date=date(1900, 1, 1)))
+        self.db.commit()
+        self.assertEqual(calculate_fund_summary(self.db, self.home.id, "2026-06")["status"], "cerrado")
+
+    def test_mp_income_is_manual_even_with_matching_name_or_historical_origin_rule(self):
         integration = MercadoPagoIntegration(home_group_id=self.home.id, user_id=self.mauro.id, access_token="secret", fund_role="fondo_comun")
         self.db.add(integration)
         self.db.flush()
@@ -296,24 +386,38 @@ class HouseholdFundTests(unittest.TestCase):
 
         initial = calculate_fund_summary(self.db, self.home.id, "2026-06")
         by_description = {row["description"]: row for row in initial["mp_contributions"]}
-        self.assertEqual(by_description["Varios"]["contributor_user_id"], self.mica.id)
-        self.assertEqual(by_description["Varios"]["assignment_source"], "payer_name")
+        self.assertIsNone(by_description["Varios"]["contributor_user_id"])
+        self.assertIsNone(by_description["Varios"]["assignment_source"])
         self.assertEqual(by_description["Otro ingreso"]["classification"], "pending")
         self.assertEqual(by_description["Pago Debin"]["classification"], "pending")
 
-        response = update_mp_contribution(self.home.id, by_description["Varios"]["earning_id"], FundMpContributionUpdate(classification="contribution", contributor_user_id=self.mica.id, remember_origin=True), self.mauro, self.db)
-        self.assertTrue(response["origin_remembered"])
+        with self.assertRaises(HTTPException) as error:
+            update_mp_contribution(self.home.id, by_description["Varios"]["earning_id"], FundMpContributionUpdate(classification="contribution", contributor_user_id=self.mica.id, remember_origin=True), self.mauro, self.db)
+        self.assertEqual(error.exception.status_code, 400)
+        self.db.add(FundMpOriginRule(home_group_id=self.home.id, integration_id=integration.id, stable_origin_id="payer_document:cuil:mica", user_id=self.mauro.id, created_by_user_id=self.mauro.id))
+        update_mp_contribution(self.home.id, by_description["Varios"]["earning_id"], FundMpContributionUpdate(classification="contribution", contributor_user_id=self.mica.id), self.mauro, self.db)
         updated = calculate_fund_summary(self.db, self.home.id, "2026-06")
         by_description = {row["description"]: row for row in updated["mp_contributions"]}
-        self.assertEqual(by_description["Otro ingreso"]["contributor_user_id"], self.mica.id)
-        self.assertEqual(by_description["Otro ingreso"]["assignment_source"], "rule")
-        self.assertEqual(by_description["Varios"]["assignment_source"], "rule")
+        self.assertIsNone(by_description["Otro ingreso"]["contributor_user_id"])
+        self.assertEqual(by_description["Varios"]["contributor_user_id"], self.mica.id)
+        self.assertEqual(by_description["Varios"]["assignment_source"], "manual")
         self.assertFalse(by_description["Varios"]["can_remember_origin"])
         self.assertEqual(by_description["Pago Debin"]["classification"], "pending")
 
         update_mp_contribution(self.home.id, by_description["Otro ingreso"]["earning_id"], FundMpContributionUpdate(classification="excluded", contributor_user_id=None), self.mauro, self.db)
         manual = calculate_fund_summary(self.db, self.home.id, "2026-06")
         self.assertEqual(next(row for row in manual["mp_contributions"] if row["description"] == "Otro ingreso")["classification"], "excluded")
+
+        # An assignment made by the old automatic classifier must stay unchanged.
+        historical = self.db.query(FundMpAssignment).filter_by(earning_id=by_description["Pago Debin"]["earning_id"]).one()
+        historical.classification = "contribution"
+        historical.contributor_user_id = self.mauro.id
+        historical.updated_by_user_id = None
+        self.db.commit()
+        preserved = calculate_fund_summary(self.db, self.home.id, "2026-06")
+        row = next(row for row in preserved["mp_contributions"] if row["description"] == "Pago Debin")
+        self.assertEqual(row["contributor_user_id"], self.mauro.id)
+        self.assertEqual(row["classification"], "contribution")
 
     def test_personal_purchase_in_common_mp_account_requires_owner_repayment(self):
         integration = MercadoPagoIntegration(home_group_id=self.home.id, user_id=self.mauro.id, access_token="secret", fund_role="fondo_comun")

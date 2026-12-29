@@ -35,6 +35,8 @@ def ensure_incremental_schema() -> None:
     if engine.dialect.name == "sqlite":
         with engine.begin() as connection:
             expense_columns = {row[1] for row in connection.execute(text("PRAGMA table_info(expenses)"))}
+            if "deleted_at" not in expense_columns:
+                connection.execute(text("ALTER TABLE expenses ADD COLUMN deleted_at DATETIME"))
             if "subcategory_id" not in expense_columns:
                 connection.execute(text("ALTER TABLE expenses ADD COLUMN subcategory_id INTEGER REFERENCES subcategories(id)"))
             if "notes" not in expense_columns:
@@ -53,6 +55,8 @@ def ensure_incremental_schema() -> None:
                 connection.execute(text("ALTER TABLE import_batches ADD COLUMN statement_period VARCHAR(7)"))
             if "card_network" not in import_batch_columns:
                 connection.execute(text("ALTER TABLE import_batches ADD COLUMN card_network VARCHAR(40)"))
+            if "owner_name" not in import_batch_columns:
+                connection.execute(text("ALTER TABLE import_batches ADD COLUMN owner_name VARCHAR(160)"))
             import_columns = {row[1] for row in connection.execute(text("PRAGMA table_info(import_lines)"))}
             if "suggested_subcategory_id" not in import_columns:
                 connection.execute(text("ALTER TABLE import_lines ADD COLUMN suggested_subcategory_id INTEGER REFERENCES subcategories(id)"))
@@ -100,6 +104,7 @@ def ensure_incremental_schema() -> None:
             _repair_bank_import_signs(connection)
     elif engine.dialect.name == "postgresql":
         with engine.begin() as connection:
+            connection.execute(text("ALTER TABLE expenses ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP"))
             connection.execute(text("ALTER TABLE expenses ADD COLUMN IF NOT EXISTS subcategory_id INTEGER REFERENCES subcategories(id)"))
             connection.execute(text("ALTER TABLE expenses ADD COLUMN IF NOT EXISTS notes TEXT"))
             connection.execute(text("ALTER TABLE expenses ADD COLUMN IF NOT EXISTS is_recurring BOOLEAN NOT NULL DEFAULT FALSE"))
@@ -132,6 +137,7 @@ def ensure_incremental_schema() -> None:
             connection.execute(text("ALTER TABLE import_batches ADD COLUMN IF NOT EXISTS fx_rate_ars_per_usd NUMERIC(14, 4)"))
             connection.execute(text("ALTER TABLE import_batches ADD COLUMN IF NOT EXISTS statement_period VARCHAR(7)"))
             connection.execute(text("ALTER TABLE import_batches ADD COLUMN IF NOT EXISTS card_network VARCHAR(40)"))
+            connection.execute(text("ALTER TABLE import_batches ADD COLUMN IF NOT EXISTS owner_name VARCHAR(160)"))
             connection.execute(text("ALTER TABLE import_lines ADD COLUMN IF NOT EXISTS suggested_subcategory_id INTEGER REFERENCES subcategories(id)"))
             connection.execute(text("ALTER TABLE import_lines ADD COLUMN IF NOT EXISTS suggested_recurring BOOLEAN NOT NULL DEFAULT FALSE"))
             connection.execute(text("ALTER TABLE import_lines ADD COLUMN IF NOT EXISTS suggested_shared BOOLEAN NOT NULL DEFAULT FALSE"))
@@ -205,6 +211,22 @@ def _ensure_sqlite_mercadopago_schema(connection) -> None:
     integration_columns = {row[1] for row in connection.execute(text("PRAGMA table_info(mercadopago_integrations)"))}
     if "fund_role" not in integration_columns:
         connection.execute(text("ALTER TABLE mercadopago_integrations ADD COLUMN fund_role VARCHAR(24) NOT NULL DEFAULT 'personal'"))
+    connection.execute(text("""
+        CREATE TABLE IF NOT EXISTS mercadopago_fund_periods (
+            id INTEGER PRIMARY KEY,
+            integration_id INTEGER NOT NULL REFERENCES mercadopago_integrations(id),
+            start_date DATE NOT NULL,
+            end_date DATE,
+            CONSTRAINT uq_mp_fund_period_start UNIQUE (integration_id, start_date)
+        )
+    """))
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_mercadopago_fund_periods_integration_id ON mercadopago_fund_periods(integration_id)"))
+    connection.execute(text("""
+        INSERT INTO mercadopago_fund_periods (integration_id, start_date)
+        SELECT i.id, '1900-01-01' FROM mercadopago_integrations i
+        WHERE fund_role = 'fondo_comun'
+          AND NOT EXISTS (SELECT 1 FROM mercadopago_fund_periods p WHERE p.integration_id = i.id)
+    """))
     for column, definition in {
         "last_sync_started_at": "DATETIME",
         "last_sync_completed_at": "DATETIME",
@@ -244,6 +266,22 @@ def _ensure_sqlite_mercadopago_schema(connection) -> None:
 
 def _ensure_postgres_mercadopago_runtime_schema(connection) -> None:
     connection.execute(text("ALTER TABLE mercadopago_integrations ADD COLUMN IF NOT EXISTS fund_role VARCHAR(24) NOT NULL DEFAULT 'personal'"))
+    connection.execute(text("""
+        CREATE TABLE IF NOT EXISTS mercadopago_fund_periods (
+            id SERIAL PRIMARY KEY,
+            integration_id INTEGER NOT NULL REFERENCES mercadopago_integrations(id),
+            start_date DATE NOT NULL,
+            end_date DATE,
+            CONSTRAINT uq_mp_fund_period_start UNIQUE (integration_id, start_date)
+        )
+    """))
+    connection.execute(text("CREATE INDEX IF NOT EXISTS ix_mercadopago_fund_periods_integration_id ON mercadopago_fund_periods(integration_id)"))
+    connection.execute(text("""
+        INSERT INTO mercadopago_fund_periods (integration_id, start_date)
+        SELECT i.id, DATE '1900-01-01' FROM mercadopago_integrations i
+        WHERE fund_role = 'fondo_comun'
+          AND NOT EXISTS (SELECT 1 FROM mercadopago_fund_periods p WHERE p.integration_id = i.id)
+    """))
     for column, definition in {
         "last_sync_started_at": "TIMESTAMP",
         "last_sync_completed_at": "TIMESTAMP",
