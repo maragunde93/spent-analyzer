@@ -1712,13 +1712,13 @@ button.person-action-control:disabled {
   box-shadow: 0 12px 30px rgba(0, 0, 0, .35);
   color: #dbeafe;
   content: attr(data-help);
-  font-size: 14px;
+  font-size: 18px;
   font-weight: 500;
   left: 50%;
   line-height: 1.5;
-  max-width: min(360px, 80vw);
+  max-width: min(440px, 90vw);
   opacity: 0;
-  padding: 9px 11px;
+  padding: 12px 14px;
   pointer-events: none;
   position: absolute;
   text-transform: none;
